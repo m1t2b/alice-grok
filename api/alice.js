@@ -18,6 +18,28 @@ function logFailure(reason, status = null) {
   console.error(JSON.stringify({ event: "xai_failure", reason, status }));
 }
 
+// Temporary troubleshooting labels contain no credentials or provider messages.
+function failureText(reason, status = null, field = null) {
+  if (process.env.ALICE_DIAGNOSTICS === "0") {
+    return "Не получилось получить ответ. Попробуй ещё раз.";
+  }
+  const label = Number.isInteger(status) && status >= 100 && status <= 599
+    ? `HTTP ${status}` : reason;
+  return `Ошибка подключения к Grok. Код ${label}.${field ? ` Параметр ${field}.` : ""}`;
+}
+
+// Error messages may contain request data. Only return known parameter names.
+async function errorField(response) {
+  try {
+    const body = await response.json();
+    const field = body?.error?.param ?? body?.param;
+    return ["model", "input", "instructions", "max_output_tokens", "store", "previous_response_id"].includes(field)
+      ? field : null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).end();
@@ -78,7 +100,7 @@ export default async function handler(req, res) {
 
   if (!process.env.XAI_API_KEY?.trim()) {
     logFailure("missing_api_key");
-    return answer("Не получилось получить ответ. Проверьте настройки навыка.", previousId);
+    return answer(failureText("нет ключа XAI_API_KEY"), previousId);
   }
 
   const controller = new AbortController();
@@ -88,7 +110,7 @@ export default async function handler(req, res) {
     const payload = {
       model: process.env.XAI_MODEL || "grok-4.7",
 
-      instructions:
+      input: [{ role: "system", content:
         "Ты Grok, голосовой помощник xAI. " +
         "Отвечай на русском языке, естественно и дружелюбно. " +
         "Обязательно учитывай весь предыдущий разговор. " +
@@ -96,9 +118,9 @@ export default async function handler(req, res) {
         "Если пользователь говорит продолжи, продолжай предыдущую мысль. " +
         "Отвечай содержательно, но так, чтобы текст было удобно слушать. " +
         "Не используй Markdown, таблицы и специальные символы. " +
-        "Не повторяй уже сказанное без необходимости.",
+        "Не повторяй уже сказанное без необходимости."
+      }, { role: "user", content: command }],
 
-      input: command,
       max_output_tokens: 1200,
       store: true
     };
@@ -130,8 +152,9 @@ export default async function handler(req, res) {
 
     if (!response.ok) {
       logFailure("http_error", response.status);
+      const field = await errorField(response);
       return answer(
-        "Не получилось получить ответ. Попробуй ещё раз.",
+        failureText("ошибка API", response.status, field),
         previousId
       );
     }
@@ -154,7 +177,7 @@ export default async function handler(req, res) {
     if (!text || !hasId(data.id)) {
       logFailure("empty_or_incomplete_response");
       return answer(
-        "Не удалось сформировать ответ.",
+        failureText("нет текста или ID ответа"),
         previousId
       );
     }
@@ -164,7 +187,7 @@ export default async function handler(req, res) {
   } catch (error) {
     logFailure(controller.signal.aborted ? "timeout" : "request_or_parse_error");
     return answer(
-      "Grok отвечает слишком долго. Попробуй ещё раз.",
+      failureText(controller.signal.aborted ? "тайм-аут" : "ошибка сети или формата"),
       previousId
     );
   } finally {
