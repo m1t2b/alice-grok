@@ -1,4 +1,3 @@
-
 import { createHash } from "node:crypto";
 
 const fingerprint = value => typeof value === "string" && value.length
@@ -12,6 +11,11 @@ function diagnose(fields) {
   if (process.env.ALICE_DIAGNOSTICS === "1") {
     console.info(JSON.stringify({ event: "alice_context", ...fields }));
   }
+}
+
+// Keep failure logs independent of the diagnostic flag. Never log API bodies.
+function logFailure(reason, status = null) {
+  console.error(JSON.stringify({ event: "xai_failure", reason, status }));
 }
 
 export default async function handler(req, res) {
@@ -72,6 +76,11 @@ export default async function handler(req, res) {
     );
   }
 
+  if (!process.env.XAI_API_KEY?.trim()) {
+    logFailure("missing_api_key");
+    return answer("Не получилось получить ответ. Проверьте настройки навыка.", previousId);
+  }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 3900);
 
@@ -120,6 +129,7 @@ export default async function handler(req, res) {
     );
 
     if (!response.ok) {
+      logFailure("http_error", response.status);
       return answer(
         "Не получилось получить ответ. Попробуй ещё раз.",
         previousId
@@ -142,6 +152,7 @@ export default async function handler(req, res) {
       .trim();
 
     if (!text || !hasId(data.id)) {
+      logFailure("empty_or_incomplete_response");
       return answer(
         "Не удалось сформировать ответ.",
         previousId
@@ -151,6 +162,7 @@ export default async function handler(req, res) {
     return answer(text.slice(0, 1000), data.id);
 
   } catch (error) {
+    logFailure(controller.signal.aborted ? "timeout" : "request_or_parse_error");
     return answer(
       "Grok отвечает слишком долго. Попробуй ещё раз.",
       previousId
